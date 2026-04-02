@@ -13,6 +13,7 @@
 *.d
 *.src
 *.lst
+*.out
 
 # Build Directories (빌드 결과물 폴더가 있다면 추가)
 Debug/
@@ -24,3 +25,9 @@ build/
 *.log
 *.bak
 *.tmp
+
+# EB Tresos Metadata (EB Tresos 설정 툴 관련 메타데이터 제외)
+Config/tresos/.metadata/
+Config/tresos/.backup/
+Config/tresos/.prefs/
+Config/tresos/TC364DP_LQFP/.prefs/

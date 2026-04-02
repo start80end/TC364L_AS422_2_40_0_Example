@@ -1,122 +1,53 @@
 /**
  * @file Sbc_SPI_Control.c
- * @brief TLE9263-3BQX SBC Mode Control Implementation (SPI based).
- *
+ * @brief TLE9263-3BQX SBC Mode Control Implementation (Asynchronous SPI).
+ * 
  * Target: AURIX TC364 + TLE9263-3BQX
  * 
- * [SPI Hardware Specification]
- * - Interface: QSPI3 (Master)
- * - Frequency: 1.0 MHz
- * - Pin Mapping:
- *   - SCLK: P22.0 (ALT3)
- *   - MRST: P22.1 (Input)
- *   - MTSR: P22.2 (ALT3)
- *   - CS:   P22.3 (SLS3, ALT3)
- * - SPI Mode: Mode 1 (CPOL=0, CPHA=1)
- * - Bit Order: LSB First
- * 
- * [SPI Protocol Specification]
- * - Frame Length: 16-bit
- * - TX Frame [0:6] Address, [7] R/W, [8:15] Data
- * - RX Frame [0:7] Status Word, [8:15] Data Content
+ * [SPI Protocol Highlights]
+ * - Interface: QSPI3 (Master), Asynchronous (DMA-based)
+ * - TLE9263 Protocol: 16-bit frames, LSB First bit order.
+ * - Normal Mode Bit Pattern: 00b (Bits 7:6 in M_S_CTRL).
+ * - Atomic Writes: Preferred over Read-Modify-Write to avoid RMW side-effects.
  */
 
 #include "Spi.h"
 #include "Spi_PBcfg.h"
-#include "Sbc_SPI_Control.h" 
+#include "Sbc_SPI_Control.h"
+#include "IfxStm_reg.h"
 
-/* Internal SPI Buffers */
+/* Primary SPI buffers used for asynchronous IB transfers */
 static uint16 Sbc_SpiTxBuffer;
 static uint16 Sbc_SpiRxBuffer;
 
-/* Command Trigger (Manual control in Developer Mode) */
-volatile uint8 SPI_Command = 0;
-
-/* Error Status Tracker */
+/* Global error tracking structure for T32 monitoring */
 volatile SBC_ErrorCode g_SbcError = {SBC_M_S_CTRL, 0, 0};
 
-/* Connection State */
+/* Connection and initialization state flag */
 static boolean g_sbcInitialized = FALSE;
 
-/* Internal Helpers */
+/* Shadow register for critical Mode and Supply Control register (M_S_CTRL) */
+static uint8 s_shadowMsCtrl = 0x00U;
+
+/**
+ * [STM Timer Conversion] Ticks = ms * (System Cluster Clock / 1000)
+ */
+#define SBC_STM_HZ           (100000000UL)
+#define SBC_MS_TO_TICKS(ms)  ((uint32)((ms) * (SBC_STM_HZ / 1000UL)))
+
+/* Forward Declarations */
 static uint16 Sbc_Transfer16(uint16 frame);
 static uint8  Sbc_CalcWDParity(uint8 wd_val);
 
 /**
- * @brief Calculate Even Parity bit for Watchdog Register (bit 7).
- * @param wd_val 7-bit watchdog configuration value.
- * @return 8-bit value with parity bit at MSB.
- */
-static uint8 Sbc_CalcWDParity(uint8 wd_val) {
-    uint8 parity = wd_val;
-    parity ^= (parity >> 4U);
-    parity ^= (parity >> 2U);
-    parity ^= (parity >> 1U);
-    
-    if ((parity & 0x01U) != 0U) {
-        /* Set bit 7 (MSB) to achieve even parity */
-        return (uint8)(wd_val | 0x80U);
-    }
-    return (uint8)(wd_val & 0x7FU);
-}
-
-/**
- * @brief Initialize SBC Control (Safe Start-up Sequence)
- * @return TRUE if initialization succeeded, FALSE otherwise.
- */
-boolean Sbc_Init(void) {
-    uint16 status;
-    uint8 wd_val;
-
-    /* [Step 0] Safe Start-up: Perform WD Trigger as the FIRST SPI Command 
-     * Recommended by datasheet to transition from Init -> Normal mode immediately.
-     */
-    wd_val = (uint8)WD_1000MS | (uint8)((uint8)TIME_OUT_WD << SBC_BITPOSITION(WD_WIN_MASK));
-    wd_val = Sbc_CalcWDParity(wd_val);
-    
-    uint16 wd_frame = (uint16)(((uint16)wd_val << 8U) | (uint16)((uint8)SBC_WD_CTRL & 0x7FU) | 0x80U);
-    status = Sbc_Transfer16(wd_frame);
-
-    if (status == 0x0000U) {
-        /* SBC not responsive or power-off */
-        return FALSE; 
-    }
-
-    /* SBC detected! Normal mode transition confirmed by Step 0. */
-
-    /* [Step 1] Clear all pending status flags (Read & Clear) 
-     * Necessary to clear POR (Power-On Reset) to track subsequent errors.
-     */
-    (void)Sbc_ReadAndClearReg(SBC_DEV_STAT);
-    (void)Sbc_ReadAndClearReg(SBC_SUP_STAT_2);
-    (void)Sbc_ReadAndClearReg(SBC_SUP_STAT_1);
-    (void)Sbc_ReadAndClearReg(SBC_THERM_STAT);
-
-    /* [Step 2] Configure Hardware Control Register (SBC_HW_CTRL) */
-    (void)Sbc_WriteRegField(SBC_HW_CTRL, CFG_MASK, (uint8)SBC_CFG1_RESTART_FAILSAFE_1WDFAIL);
-
-    /* [Step 3] Configure Bus Control 1 (SBC_BUS_CTRL_1) */
-    (void)Sbc_WriteRegField(SBC_BUS_CTRL_1, CAN_MASK, (uint8)CAN_WAKECAPABLE_SWK);
-    (void)Sbc_WriteRegField(SBC_BUS_CTRL_1, LIN1_MASK, (uint8)LIN_OFF);
-
-    /* [Step 4] Final Transition Confirmation (SBC_M_S_CTRL) */
-    (void)Sbc_WriteRegField(SBC_M_S_CTRL, MODE_MASK, (uint8)SBC_NORMAL_MODE);
-    (void)Sbc_WriteRegField(SBC_M_S_CTRL, VCC2_ON_MASK, (uint8)VCC2_OFF);
-    (void)Sbc_WriteRegField(SBC_M_S_CTRL, VCC3_ON_MASK, (uint8)VCC3_OFF);
-
-    g_sbcInitialized = TRUE;
-    return TRUE;
-}
-
-/**
- * @brief Reports if SBC has been successfully initialized.
+ * @brief Returns the initialization status of the SBC.
  */
 boolean Sbc_IsInitialized(void) {
     return g_sbcInitialized;
 }
 
 /**
- * @brief Service (Trigger) SBC Watchdog.
+ * @brief Trigger/Pulse the SBC Watchdog.
  */
 void Sbc_ServiceWatchdog(void) {
     uint8 wd_val = (uint8)WD_1000MS | (uint8)((uint8)TIME_OUT_WD << SBC_BITPOSITION(WD_WIN_MASK));
@@ -125,81 +56,176 @@ void Sbc_ServiceWatchdog(void) {
 }
 
 /**
- * @brief Perform 16-bit SPI sequence (ASIL-compliant).
+ * @brief Calculates Even Parity (Bit 7) for SBC Watchdog commands.
+ */
+static uint8 Sbc_CalcWDParity(uint8 wd_val) {
+    uint8 parity = wd_val;
+    parity ^= (parity >> 4U);
+    parity ^= (parity >> 2U);
+    parity ^= (parity >> 1U);
+    
+    if ((parity & 0x01U) != 0U) {
+        return (uint8)(wd_val | 0x80U);
+    }
+    return (uint8)(wd_val & 0x7FU);
+}
+
+/**
+ * @brief Core 16-bit SPI Transfer Routine.
+ * Uses polling on asynchronous sequence result with software timeout recovery.
  */
 static uint16 Sbc_Transfer16(uint16 frame) {
+    uint32 timeout = 1000000U;
+    
     Sbc_SpiTxBuffer = frame;
     (void)Spi_WriteIB(SpiConf_SpiChannel_Ch_Sbc_Data, (Spi_DataBufferType*)&Sbc_SpiTxBuffer);
-    (void)Spi_SyncTransmit(SpiConf_SpiSequence_Seq_Sbc_Init);
-    (void)Spi_ReadIB(SpiConf_SpiChannel_Ch_Sbc_Data, (Spi_DataBufferType*)&Sbc_SpiRxBuffer);
+    (void)Spi_AsyncTransmit(SpiConf_SpiSequence_Seq_Sbc_Init);
+    
+    while ((Spi_GetSequenceResult(SpiConf_SpiSequence_Seq_Sbc_Init) == SPI_SEQ_PENDING) && (timeout > 0U)) {
+        timeout--;
+        __nop();
+    }
+
+    if (Spi_GetSequenceResult(SpiConf_SpiSequence_Seq_Sbc_Init) == SPI_SEQ_OK) {
+        (void)Spi_ReadIB(SpiConf_SpiChannel_Ch_Sbc_Data, (Spi_DataBufferType*)&Sbc_SpiRxBuffer);
+    } else {
+        /* Recovery: Force reset SPI driver if hardware or interrupt hangs */
+        Sbc_SpiRxBuffer = 0U;
+        (void)Spi_DeInit();
+        Spi_Init(&Spi_Config);
+        
+        volatile uint32 recovery_delay = 500000U;
+        while(recovery_delay--) { __nop(); }
+    }
+    
     return Sbc_SpiRxBuffer;
 }
 
-/** @brief Read & Clear (Status registers only) */
+/** @brief Clear-on-Read status registers by setting Write Bit (Bit 7) per datasheet. */
 uint16 Sbc_ReadAndClearReg(sbc_register_t addr) {
     uint16 frame = (uint16)((uint8)addr | 0x80U);
     return Sbc_Transfer16(frame);
 }
 
-/** @brief Read (Returns 16-bit Status + Data) */
+/** @brief Normal Read command: Bit 7 = 0. */
 uint16 Sbc_ReadReg(sbc_register_t addr) {
     uint16 frame = (uint16)((uint8)addr & 0x7FU);
     return Sbc_Transfer16(frame);
 }
 
-/** @brief Read specific bit field */
+/** @brief Extract specific bit-fields after an SPI Read. */
 uint8 Sbc_ReadRegField(sbc_register_t addr, sbc_bit_mask_t mask) {
     uint8 data = (uint8)((Sbc_ReadReg(addr) >> 8U) & 0xFFU);
     return (uint8)((data & (uint8)mask) >> SBC_BITPOSITION(mask));
 }
 
-/** @brief Write byte and verify (Write-Read-Compare) */
+/** 
+ * @brief Write 8-bit data to SBC and perform immediate read-back verification.
+ */
 SBC_ErrorCode Sbc_WriteReg(sbc_register_t addr, uint8 data) {
     SBC_ErrorCode errCode;
     uint16 frame = (uint16)(((uint16)data << 8U) | (uint16)((uint8)addr & 0x7FU) | 0x80U);
     
     (void)Sbc_Transfer16(frame);
     
+    /* Verify write result by reading back the register content */
     uint8 actual = (uint8)((Sbc_ReadReg(addr) >> 8U) & 0xFFU);
     
     errCode.SBC_Register = addr;
     errCode.expectedValue = data;
     errCode.flippedBitsMask = actual ^ data;
     
+    /* Update Shadow Register for consistency with RMW protection */
+    if (addr == SBC_M_S_CTRL) {
+        s_shadowMsCtrl = data;
+    }
+
     g_SbcError = errCode;
     return errCode;
 }
 
 /**
- * @brief Write to a specific bit field in a register.
+ * @brief Field-specific write with Read-Modify-Write (RMW) logic.
+ * Incorporates shadow register protection for critical M_S_CTRL register.
  */
 SBC_ErrorCode Sbc_WriteRegField(sbc_register_t addr, sbc_bit_mask_t mask, uint8 val) {
-    uint8 currentData = (uint8)((Sbc_ReadReg(addr) >> 8U) & 0xFFU);
-    uint8 newData = currentData & (uint8)(~(uint8)mask);
+    uint16 readResult = Sbc_ReadReg(addr);
+    uint8 currentData = (uint8)((readResult >> 8U) & 0xFFU);
+
+    /* If Read fails (0x0000 due to timeout), use the last known successful value for protection */
+    if ((readResult == 0x0000U) && (addr == SBC_M_S_CTRL)) {
+        currentData = s_shadowMsCtrl;
+    }
+
+    uint8 newData = (currentData & (uint8)(~(uint8)mask));
     newData |= (uint8)((val << SBC_BITPOSITION(mask)) & (uint8)mask);
-    return Sbc_WriteReg(addr, newData);
+
+    SBC_ErrorCode ret = Sbc_WriteReg(addr, newData);
+
+    /* Update Shadow Register after a successful write */
+    if (addr == SBC_M_S_CTRL) {
+        s_shadowMsCtrl = newData;
+    }
+    return ret;
 }
 
-/** @brief Manual SPI Command Interface for Debugging. */
+/**
+ * @brief Non-blocking State Machine for SBC Testing.
+ */
+typedef enum {
+    SBC_STATE_BOOT_WAIT = 0U,   /* Allow SBC hardware to stabilize */
+    SBC_STATE_INIT      = 1U,   /* Initial mode transition (Atomic Write 0x20U) */
+    SBC_STATE_CMD1_WAIT = 3U,   /* Observation delay for Step 1 */
+    SBC_STATE_CMD2      = 4U,   /* Execute alternative mode (VCC2 ON, 0x08U) */
+    SBC_STATE_DONE      = 5U    /* All tests completed */
+} SbcTestState_t;
+
+static SbcTestState_t s_testState  = SBC_STATE_BOOT_WAIT;
+static uint32         s_testTimer  = 0U;
+
 void Sbc_SPI_Test(void) {
-    boolean commandExecuted = FALSE;
+    uint32 elapsed;
 
-    if (SPI_Command == 1) {
-        /* [1] VCC2 ON, VCC3 ON */
-        (void)Sbc_WriteRegField(SBC_M_S_CTRL, VCC2_ON_MASK, (uint8)VCC2_ON_NORMAL);
-        (void)Sbc_WriteRegField(SBC_M_S_CTRL, VCC3_ON_MASK, (uint8)VCC3_ENABLED);
-        commandExecuted = TRUE;
-        SPI_Command = 0;
-    }
-    else if (SPI_Command == 2) {
-        /* [2] VCC2 OFF, VCC3 OFF */
-        (void)Sbc_WriteRegField(SBC_M_S_CTRL, VCC2_ON_MASK, (uint8)VCC2_OFF);
-        (void)Sbc_WriteRegField(SBC_M_S_CTRL, VCC3_ON_MASK, (uint8)VCC3_OFF);
-        commandExecuted = TRUE;
-        SPI_Command = 0;
-    }
+    switch (s_testState) {
 
-    if (commandExecuted) {
-        /* Notification hook for debuggers */
+        case SBC_STATE_BOOT_WAIT:
+            if (s_testTimer == 0U) {
+                s_testTimer = MODULE_STM0.TIM0.U;
+            }
+            elapsed = MODULE_STM0.TIM0.U - s_testTimer;
+            if (elapsed >= SBC_MS_TO_TICKS(1500U)) {
+                s_testTimer = 0U;
+                s_testState = SBC_STATE_INIT;
+            }
+            break;
+
+        case SBC_STATE_INIT:
+            /* Value 0x20U: Normal Mode, VCC3 ON, VCC2 OFF */
+            (void)Sbc_WriteReg(SBC_M_S_CTRL, 0x20U);
+            g_sbcInitialized = TRUE; 
+
+            s_testTimer = MODULE_STM0.TIM0.U;
+            s_testState = SBC_STATE_CMD1_WAIT;
+            break;
+
+        case SBC_STATE_CMD1_WAIT:
+            elapsed = MODULE_STM0.TIM0.U - s_testTimer;
+            if (elapsed >= SBC_MS_TO_TICKS(2000U)) {
+                s_testState = SBC_STATE_CMD2;
+            }
+            break;
+
+        case SBC_STATE_CMD2:
+            /* Value 0x08U: Normal Mode, VCC2 ON, VCC3 OFF */
+            (void)Sbc_WriteReg(SBC_M_S_CTRL, 0x08U);
+            s_testState = SBC_STATE_DONE;
+            break;
+
+        case SBC_STATE_DONE:
+        default: break;
     }
+}
+
+void Sbc_SpiNotification(void) {
+    /* Reserved for interrupt completion handlers */
 }

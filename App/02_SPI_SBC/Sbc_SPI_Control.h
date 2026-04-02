@@ -1,4 +1,7 @@
-/** @brief TLE9263 SBC Control Header (SPI) */
+/**
+ * @file Sbc_SPI_Control.h
+ * @brief TLE9263-3BQX SBC Control Header (SPI).
+ */
 
 #ifndef SBC_SPI_CONTROL_H
 #define SBC_SPI_CONTROL_H
@@ -7,19 +10,12 @@
 #include "SBC/TLE926x_DEFINES.h"
 
 /**
- * @name Watchdog Configuration (WD_CTRL)
- * @{
- */
-/* Using definitions from TLE926x_DEFINES.h (e.g., WD_1000MS, TIME_OUT_WD) */
-/** @} */
-
-/**
  * @brief SBC Error Code Structure
  */
 typedef struct {
     sbc_register_t SBC_Register;  /* Register address where error/write occurred */
-    uint8 flippedBitsMask;       /* Mask of bits that differ from expected (0 if OK) */
-    uint8 expectedValue;         /* The value that was intended to be written/read */
+    uint8 flippedBitsMask;        /* Mask of bits that differ from expected (0 if OK) */
+    uint8 expectedValue;          /* The value that was intended to be written/read */
 } SBC_ErrorCode;
 
 /** @brief Mask to bit position helper */
@@ -32,32 +28,35 @@ typedef struct {
                                       (mask & 0x40U) ? 6 : \
                                       (mask & 0x80U) ? 7 : 0)
 
-/* SBC Logic functions */
-boolean Sbc_Init(void);
-void Sbc_ServiceWatchdog(void);
-boolean Sbc_IsInitialized(void);
-
-/* Debug & Control Variables */
-extern volatile uint8 SPI_Command;
+/* Public API Functions */
 
 /**
- * @brief Read from SBC Register (Returns 16-bit Status + Data)
+ * @brief Returns the initialization status of the SBC.
+ * @return TRUE if initialized, FALSE otherwise.
+ */
+boolean Sbc_IsInitialized(void);
+
+/**
+ * @brief Service (Trigger) SBC Watchdog.
+ */
+void Sbc_ServiceWatchdog(void);
+
+/** 
+ * @brief Normal Read command: Bit 7 = 0. 
+ * @return 16-bit Status Word + Register Data.
  */
 uint16 Sbc_ReadReg(sbc_register_t addr);
 
-/** @brief Read and Clear SBC Status register */
-uint16 Sbc_ReadAndClearReg(sbc_register_t addr);
-
-/** @brief Read bit field from register */
-uint8 Sbc_ReadRegField(sbc_register_t addr, sbc_bit_mask_t mask);
-
-/** @brief Write byte to register and verify */
+/** 
+ * @brief Write byte to register and verify.
+ * @return Error structure with result.
+ */
 SBC_ErrorCode Sbc_WriteReg(sbc_register_t addr, uint8 data);
 
-/** @brief Write bit field to register */
-SBC_ErrorCode Sbc_WriteRegField(sbc_register_t addr, sbc_bit_mask_t mask, uint8 val);
-
-/** @brief Periodic test task for SBC commands */
+/**
+ * @brief Main SBC SPI Test Function (State Machine).
+ * Handles booting sequence and periodic mode transitions.
+ */
 void Sbc_SPI_Test(void);
 
 #endif /* SBC_SPI_CONTROL_H */
