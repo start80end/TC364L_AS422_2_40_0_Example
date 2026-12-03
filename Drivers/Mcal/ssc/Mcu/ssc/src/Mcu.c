@@ -1,6 +1,6 @@
 /*******************************************************************************
 **                                                                            **
-** Copyright (C) Infineon Technologies (2024)                                 **
+** Copyright (C) Infineon Technologies (2025)                                 **
 **                                                                            **
 ** All rights reserved.                                                       **
 **                                                                            **
@@ -12,9 +12,9 @@
 **                                                                            **
 **  FILENAME     : Mcu.c                                                      **
 **                                                                            **
-**  VERSION      : 53.0.0                                                     **
+**  VERSION      : 2.40.0_53.1.1                                              **
 **                                                                            **
-**  DATE         : 2024-07-22                                                 **
+**  DATE         : 2025-03-05                                                 **
 **                                                                            **
 **  VARIANT      : Variant PB                                                 **
 **                                                                            **
@@ -133,7 +133,7 @@
 #error "MCU_SW_MINOR_VERSION does not match."
 #endif
 
-#if (MCU_SW_PATCH_VERSION != 0U)
+#if (MCU_SW_PATCH_VERSION != 1U)
 #error "MCU_SW_PATCH_VERSION does not match."
 #endif
 
@@ -818,7 +818,7 @@ static void Mcu_lReportMultiCoreError(const uint8 ApiId,
 LOCAL_INLINE uint32 Mcu_lGetCpuMode(const uint32 CoreId);
 #endif
 
-LOCAL_INLINE void Mcu_lPerPllToBackUpClockFreq(const uint8 ApiId);
+LOCAL_INLINE Std_ReturnType Mcu_lPerPllToBackUpClockFreq(const uint8 ApiId);
 LOCAL_INLINE Std_ReturnType Mcu_lSwitchToBackUpClockFreq(
   const uint8 ApiId,
   const Mcu_ClockType ClockSettingIndex);
@@ -839,7 +839,7 @@ LOCAL_INLINE void Mcu_lInitCcuConCpuReg(void);
 
 #if (MCU_DISTRIBUTE_PLL_CLOCK_API == STD_ON)
 LOCAL_INLINE Std_ReturnType Mcu_lSwitchToDesiredFreq(void);
-LOCAL_INLINE void Mcu_lPerPllToDesiredFreq(void);
+LOCAL_INLINE Std_ReturnType Mcu_lPerPllToDesiredFreq(void);
 #endif
 
 #if (MCU_GTM_USED == STD_ON)
@@ -6210,9 +6210,14 @@ LOCAL_INLINE Std_ReturnType Mcu_lInitPllClock(void)
   */
   Perpllcon0Val.U = SCU_PERPLLCON0.U;
   Perpllcon1Val.U = SCU_PERPLLCON1.U;
-  Perpllcon0Val.B.DIVBY = Mcu_ConfigPtr->McuClockSettingPtr
-                          [Mcu_ClockSetting]
-                          .PeripheralPllCfg.K3DivByPass;
+  Perpllcon1Val.B.K3DIV = 0x1U;
+  MCU_LIB_INIT_DEINIT_WRITESAFETYENDINITPROTREG(&SCU_PERPLLCON1.U,
+      (uint32)(Perpllcon1Val.U));
+
+  Perpllcon0Val.B.DIVBY = 0x0U;
+  MCU_LIB_INIT_DEINIT_WRITESAFETYENDINITPROTREG(&SCU_PERPLLCON0.U,
+      (uint32)(Perpllcon0Val.U));
+
   Perpllcon0Val.B.NDIV = Mcu_ConfigPtr->McuClockSettingPtr
                          [Mcu_ClockSetting]
                          .PeripheralPllCfg.PerPllNDiv;
@@ -6231,15 +6236,8 @@ LOCAL_INLINE Std_ReturnType Mcu_lInitPllClock(void)
    a register bit-field value (K2DIV : 3bit wide) is written and
    configuration generation limits possible values between 0 - 7. */
   MCU_PLL_FBACK_KDIV_MASK);
-  Perpllcon1Val.B.K3DIV = (((uint32)Mcu_ConfigPtr->McuClockSettingPtr
-                            [Mcu_ClockSetting]
-                            .BackupFreqKDiv >>
-                            MCU_PERPLL_K3DIV_BITPOS_MASK) &
-  /* MISRA2012_RULE_10_3_JUSTIFICATION: Assignment to narrower type as
-  a register bit-field value (K3DIV : 3bit wide) is written and
-  configuration generation limits possible values between 0 - 7. */
-                            MCU_PLL_FBACK_KDIV_MASK);
 
+  Perpllcon1Val.B.K3DIV = 0x1U;
   MCU_LIB_INIT_DEINIT_WRITESAFETYENDINITPROTREG(&SCU_PERPLLCON1.U,
       (uint32)(Perpllcon1Val.U));
   MCU_LIB_INIT_DEINIT_WRITESAFETYENDINITPROTREG(&SCU_PERPLLCON0.U,
@@ -6258,6 +6256,9 @@ LOCAL_INLINE Std_ReturnType Mcu_lInitPllClock(void)
   {
     CurrSTMTick = Mcal_DelayGetTick();
   }
+
+  MCU_LIB_INIT_DEINIT_WRITESAFETYENDINITPROTREG(&SCU_PERPLLCON1.U,
+      (uint32)(Perpllcon1Val.U));
 
   /*
     PLL mode check:
@@ -6371,9 +6372,48 @@ LOCAL_INLINE Std_ReturnType Mcu_lInitPllClock(void)
         (uint32)(Syspllcon0Val.U));
     Perpllcon0Val.U = SCU_PERPLLCON0.U;
     Perpllcon0Val.B.RESLD = 0x1U;
-
     MCU_LIB_INIT_DEINIT_WRITESAFETYENDINITPROTREG(&SCU_PERPLLCON0.U,
         (uint32)(Perpllcon0Val.U));
+
+  CurrSTMTick = Mcal_DelayGetTick();
+  BaseSTMTick = CurrSTMTick;
+  DelayTickResolution = Mcal_DelayResetTickCalibration();
+  ResetDelayTicks = (100000U / DelayTickResolution);
+
+  /* [cover parentID={4F263A95-088F-44fa-91BD-6B8C8A263859}]
+   * Provide a delay for status update of PLLs to Normal mode
+   * [/cover] */
+  while ((uint32)((CurrSTMTick - BaseSTMTick) & MCU_STM_TICK_OVERFLOW) <
+         ResetDelayTicks)
+  {
+    CurrSTMTick = Mcal_DelayGetTick();
+  }
+
+
+  Perpllcon0Val.U = SCU_PERPLLCON0.U;
+  Perpllcon1Val.U = SCU_PERPLLCON1.U;
+  Perpllcon0Val.B.DIVBY = Mcu_ConfigPtr->McuClockSettingPtr
+                          [Mcu_ClockSetting]
+                          .PeripheralPllCfg.K3DivByPass;
+  Perpllcon1Val.B.K3DIV = (((uint32)Mcu_ConfigPtr->McuClockSettingPtr
+                            [Mcu_ClockSetting]
+                            .BackupFreqKDiv >>
+                            MCU_PERPLL_K3DIV_BITPOS_MASK) &
+  /* MISRA2012_RULE_10_3_JUSTIFICATION: Assignment to narrower type as
+  a register bit-field value (K3DIV : 3bit wide) is written and
+  configuration generation limits possible values between 0 - 7. */
+                            MCU_PLL_FBACK_KDIV_MASK);
+  MCU_LIB_INIT_DEINIT_WRITESAFETYENDINITPROTREG(&SCU_PERPLLCON0.U,
+      (uint32)(Perpllcon0Val.U));
+  MCU_LIB_INIT_DEINIT_WRITESAFETYENDINITPROTREG(&SCU_PERPLLCON1.U,
+      (uint32)(Perpllcon1Val.U));
+
+   /* [cover parentID={26E160E8-9366-47c8-8E29-4BB9FDEA7267}][/cover]*/
+    /* Check if KDIV values are applied and ready to use */
+   /* Get the status System and Peripheral PLL K divider values. */
+    RetValue = Mcu_lInitPllKDivCheck();
+
+
   }
   /*[cover parentID={1AD994DF-2717-46c8-B9DB-E71B2AA48541}][/cover]
     [cover parentID={7BCB45ED-C96E-4dec-AC12-A61C433346B0}][/cover]*/
@@ -6911,9 +6951,15 @@ LOCAL_INLINE Std_ReturnType Mcu_lSwitchToBackUpClockFreq(
     /* [cover parentID={0A263E10-E478-46f8-9639-51E08FC5E61B}]
      * Ram Peripheral PLL frequencies to Backup Clock frequency
      * [/cover] */
-    Mcu_lPerPllToBackUpClockFreq(ApiId);
-    /*[cover parentID={2176E0C4-FCB6-4b22-9126-B25C9C3EEA2D}][/cover]*/
-    RetValue = Mcu_lCcuconLckChk(ApiId);
+    RetValue = Mcu_lPerPllToBackUpClockFreq(ApiId);
+
+  }
+  /* [cover parentID={591E035F-B66C-4daf-AAE5-044A79A14135}][/cover]*/
+  /* Is peripheral PLL K2 and K3 divider value updated properly*/
+  if ((Std_ReturnType)E_OK == RetValue)
+  {
+  /*[cover parentID={2176E0C4-FCB6-4b22-9126-B25C9C3EEA2D}][/cover]*/
+  RetValue = Mcu_lCcuconLckChk(ApiId);
   }
   /*[cover parentID={8B9FAFDD-F1ED-41cd-8E37-0FBDD786455E}][/cover]
     [cover parentID={8C3CD177-F59F-4adc-AF1F-3C2A61777BB4}][/cover]*/
@@ -7013,7 +7059,7 @@ LOCAL_INLINE Std_ReturnType Mcu_lCcuconLckChk(const uint8 ApiId)
 **                                                                            **
 ** Traceability    : [cover parentID={168E4F66-6353-420c-A4C8-B866C367BD00}]  **
 **                                                                            **
-** Syntax          : LOCAL_INLINE void Mcu_lPerPllToBackUpClockFreq           **
+** Syntax          : LOCAL_INLINE Std_ReturnType Mcu_lPerPllToBackUpClockFreq **
 **                                                             (uint8 ApiId)  **
 ** Description     : This function switches Peripheral PLL to backup clock    **
 **                   frequency.                                               **
@@ -7029,14 +7075,18 @@ LOCAL_INLINE Std_ReturnType Mcu_lCcuconLckChk(const uint8 ApiId)
 **                                                                            **
 ** Parameters (out): None                                                     **
 **                                                                            **
-** Return value    : None                                                     **
+** Return value    : E_OK : Peripheral Pll ramp to backup clock successful    **
+**                   E_NOT_OK : Peripheral Pll ramp to backup clock failed    **
 **                                                                            **
 *******************************************************************************/
-LOCAL_INLINE void Mcu_lPerPllToBackUpClockFreq(const uint8 ApiId)
+LOCAL_INLINE Std_ReturnType Mcu_lPerPllToBackUpClockFreq(const uint8 ApiId)
 {
   uint32 PerpllKDiv, KDivRampDelayTicks;
   uint32 PllBackupFreqKDiv, PerpllPDiv, PerpllNDiv;
   uint32 DelayTickResolution, BaseSTMTick, CurrSTMTick;
+  volatile uint32 TimeoutCtr;
+  uint32 PerPllStat;
+  Std_ReturnType RetValue = (Std_ReturnType)E_OK;
   /* MISRA2012_RULE_19_2_JUSTIFICATION: RAM variable of SFR union type
      defined to modify certain bits and avoid 32-bit mask value.
      No side effects foreseen by violating this MISRA rule.*/
@@ -7119,18 +7169,55 @@ LOCAL_INLINE void Mcu_lPerPllToBackUpClockFreq(const uint8 ApiId)
           (uint32)(Perpllcon1Val.U));
     }
 
-    /* Configured delay at each KDIV step change */
-    CurrSTMTick = Mcal_DelayGetTick();
-    BaseSTMTick = CurrSTMTick;
-    KDivRampDelayTicks = ((KDivRampDelayTicks * MCU_STM_TIMER_COMPU_VAL) /
-                          DelayTickResolution);
-    /* [cover parentID={AA238512-7BBC-4ca1-9E89-1561C62CF019}]
-     * Provide user configured Peripheral PLL K2 divider delay
-     * [/cover] */
-    while ((uint32)((CurrSTMTick - BaseSTMTick) & MCU_STM_TICK_OVERFLOW) <
-           KDivRampDelayTicks)
+    /* Wait until updated KDIV value is effective */
+    TimeoutCtr = MCU_PLL_KDIVRDY_TIMEOUT;
+    PerPllStat = (uint32)SCU_PERPLLSTAT.B.K2RDY;
+
+    /* Provide delay for new value of K2 divider to get reflected */
+    while ((TimeoutCtr > 0x0U) && (0x0U == PerPllStat))
     {
+      PerPllStat = (uint32)SCU_PERPLLSTAT.B.K2RDY;
+      TimeoutCtr--;
+    }
+    /* [cover parentID={02FCF805-EF41-468a-8FAC-970FCB9C7869}][/cover]*/
+    /*Is K2RDY set within allowed time?*/
+    if (0x0U == TimeoutCtr)
+    {
+       /* If DEM Reporting is ON*/
+      #if (MCU_E_PERIPHERAL_PLL_TIMEOUT_ERR_DEM_REPORT == MCU_ENABLE_DEM_REPORT)
+      /*Report DEM for Peripheral PLL error*/
+      /* [cover parentID={EB189201-D522-4f5b-8916-57F948C78918}]
+       * Report DEM: Event Failed
+       * [/cover] */
+      Mcu_lReportDemError(MCU_E_PERIPHERAL_PLL_TIMEOUT_ERR,
+                            DEM_EVENT_STATUS_FAILED);
+      #endif
+      RetValue = (Std_ReturnType)E_NOT_OK;
+    }
+    else
+    {
+      #if (MCU_E_PERIPHERAL_PLL_TIMEOUT_ERR_DEM_REPORT == MCU_ENABLE_DEM_REPORT)
+      /*Report DEM for Peripheral PLL error*/
+      /* [cover parentID={8AE4FDD5-9286-468f-807A-6BE9F431F32B}]
+       * Report DEM: Event Passed
+       * [/cover] */
+      Mcu_lReportDemError(MCU_E_PERIPHERAL_PLL_TIMEOUT_ERR,
+                            DEM_EVENT_STATUS_PASSED);
+      #endif
+
+      /* Configured delay at each KDIV step change */
       CurrSTMTick = Mcal_DelayGetTick();
+      BaseSTMTick = CurrSTMTick;
+      KDivRampDelayTicks = ((KDivRampDelayTicks * MCU_STM_TIMER_COMPU_VAL) /
+                            DelayTickResolution);
+      /* [cover parentID={AA238512-7BBC-4ca1-9E89-1561C62CF019}]
+       * Provide user configured Peripheral PLL K2 divider delay
+       * [/cover] */
+      while ((uint32)((CurrSTMTick - BaseSTMTick) & MCU_STM_TICK_OVERFLOW) <
+             KDivRampDelayTicks)
+      {
+        CurrSTMTick = Mcal_DelayGetTick();
+      }
     }
   }
 
@@ -7220,20 +7307,60 @@ LOCAL_INLINE void Mcu_lPerPllToBackUpClockFreq(const uint8 ApiId)
           (uint32)(Perpllcon1Val.U));
     }
 
-    /* Configured delay at each KDIV step change */
-    CurrSTMTick = Mcal_DelayGetTick();
-    BaseSTMTick = CurrSTMTick;
-    KDivRampDelayTicks = ((KDivRampDelayTicks * MCU_STM_TIMER_COMPU_VAL) /
-                          DelayTickResolution);
-    /* [cover parentID={221958D8-3717-4800-B9FB-4A659BA700AD}]
-     * Provide user configured Peripheral PLL K3 divider delay
-     * [/cover] */
-    while ((uint32)((CurrSTMTick - BaseSTMTick) & MCU_STM_TICK_OVERFLOW) <
-           KDivRampDelayTicks)
+
+    /* Wait until updated KDIV value is effective */
+    TimeoutCtr = MCU_PLL_KDIVRDY_TIMEOUT;
+    PerPllStat = (uint32)SCU_PERPLLSTAT.B.K3RDY;
+
+    /* Provide delay for new value of K3 divider to get reflected */
+    while ((TimeoutCtr > 0x0U) && (0x0U == PerPllStat))
     {
+      PerPllStat = (uint32)SCU_PERPLLSTAT.B.K3RDY;
+      TimeoutCtr--;
+    }
+    /* [cover parentID={B27C2EF3-64D2-431c-9B7F-76D3E9F90E25}][/cover]*/
+    /*Is K3RDY set within allowed time?*/
+    if (0x0U == TimeoutCtr)
+    {
+       /* If DEM Reporting is ON*/
+      #if (MCU_E_PERIPHERAL_PLL_TIMEOUT_ERR_DEM_REPORT == MCU_ENABLE_DEM_REPORT)
+      /*Report DEM for Peripheral PLL error*/
+      /* [cover parentID={822BB631-2965-4665-BE62-AF127CD2F20C}]
+       * Report DEM: Event Failed
+       * [/cover] */
+      Mcu_lReportDemError(MCU_E_PERIPHERAL_PLL_TIMEOUT_ERR,
+                            DEM_EVENT_STATUS_FAILED);
+      #endif
+      RetValue = (Std_ReturnType)E_NOT_OK;
+    }
+    else
+    {
+      #if (MCU_E_PERIPHERAL_PLL_TIMEOUT_ERR_DEM_REPORT == MCU_ENABLE_DEM_REPORT)
+      /*Report DEM for Peripheral PLL error*/
+      /* [cover parentID={3A00A389-A330-4f89-AE11-C47A57896565}]
+       * Report DEM: Event Passed
+       * [/cover] */
+      Mcu_lReportDemError(MCU_E_PERIPHERAL_PLL_TIMEOUT_ERR,
+                            DEM_EVENT_STATUS_PASSED);
+      #endif
+
+      /* Configured delay at each KDIV step change */
       CurrSTMTick = Mcal_DelayGetTick();
+      BaseSTMTick = CurrSTMTick;
+      KDivRampDelayTicks = ((KDivRampDelayTicks * MCU_STM_TIMER_COMPU_VAL) /
+                            DelayTickResolution);
+      /* [cover parentID={221958D8-3717-4800-B9FB-4A659BA700AD}]
+       * Provide user configured Peripheral PLL K3 divider delay
+       * [/cover] */
+      while ((uint32)((CurrSTMTick - BaseSTMTick) & MCU_STM_TICK_OVERFLOW) <
+             KDivRampDelayTicks)
+      {
+        CurrSTMTick = Mcal_DelayGetTick();
+      }
     }
   }
+
+  return RetValue;
 }
 
 #if (MCU_DISTRIBUTE_PLL_CLOCK_API == STD_ON)
@@ -7388,7 +7515,7 @@ LOCAL_INLINE Std_ReturnType Mcu_lSwitchToDesiredFreq(void)
     /* [cover parentID={7B802F1C-10C4-4646-BD29-2C2EAD7F98F5}]
      * Switch Peripheral PLL to desired frequency
      * [/cover] */
-    Mcu_lPerPllToDesiredFreq();
+    RetValue = Mcu_lPerPllToDesiredFreq();
   }
   /*[cover parentID={5C8EA8BE-3B9E-4791-826E-5EB7EADCD745}][/cover]
     [cover parentID={07B241A5-2298-4e79-BFB8-D876F1977012} ][/cover]*/
@@ -7400,7 +7527,7 @@ LOCAL_INLINE Std_ReturnType Mcu_lSwitchToDesiredFreq(void)
 **                                                                            **
 ** Traceability    : [cover parentID={786E19EB-B84B-4e7c-BBDB-624A89C7CDAE}]  **
 **                                                                            **
-** Syntax          : LOCAL_INLINE void Mcu_lPerPllToDesiredFreq(void)         **
+** Syntax          :LOCAL_INLINE Std_ReturnType Mcu_lPerPllToDesiredFreq(void)**
 **                                                                            **
 ** Description     : This function switches Peripheral PLL to desired         **
 **                   frequency as per configuration.                          **
@@ -7415,13 +7542,16 @@ LOCAL_INLINE Std_ReturnType Mcu_lSwitchToDesiredFreq(void)
 **                                                                            **
 ** Parameters (out): None                                                     **
 **                                                                            **
-** Return value    : None                                                     **
-**                                                                            **
+** Return value    : E_OK :Peripheral Pll ramp to desired frequency successful**
+**                   E_NOT_OK :Peripheral Pll ramp to desired frequency failed**
 *******************************************************************************/
-LOCAL_INLINE void Mcu_lPerPllToDesiredFreq(void)
+LOCAL_INLINE Std_ReturnType Mcu_lPerPllToDesiredFreq(void)
 {
   uint32 CurrentKDivVal, TargetKDivVal, KDivRampDelayTicks;
   uint32 DelayTickResolution, BaseSTMTick, CurrSTMTick;
+  volatile uint32 TimeoutCtr;
+  uint32 PerPllStat;
+  Std_ReturnType RetValue = (Std_ReturnType)E_OK;
   /* MISRA2012_RULE_19_2_JUSTIFICATION: RAM variable of SFR union type
      defined to modify certain bits and avoid 32-bit mask value.
      No side effects foreseen by violating this MISRA rule.*/
@@ -7480,18 +7610,55 @@ LOCAL_INLINE void Mcu_lPerPllToDesiredFreq(void)
     MCU_LIB_INIT_DEINIT_WRITESAFETYENDINITPROTREG(&SCU_PERPLLCON1.U,
         (uint32)(Perpllcon1Val.U));
 
-    /* Configured delay at each KDIV step change */
-    CurrSTMTick = Mcal_DelayGetTick();
-    BaseSTMTick = CurrSTMTick;
-    KDivRampDelayTicks = ((KDivRampDelayTicks * MCU_STM_TIMER_COMPU_VAL) /
-                          DelayTickResolution);
-    /* [cover parentID={14AFD46E-7B40-4f31-981C-B3AC47E6BBD2}]
-     * Provide user configured Peripheral PLL K2 divider delay
-     * [/cover] */
-    while ((uint32)((CurrSTMTick - BaseSTMTick) &
-                    MCU_STM_TICK_OVERFLOW) < KDivRampDelayTicks)
+    /* Wait until updated KDIV value is effective */
+    TimeoutCtr = MCU_PLL_KDIVRDY_TIMEOUT;
+    PerPllStat = (uint32)SCU_PERPLLSTAT.B.K2RDY;
+
+    /* Provide delay for new value of K2 divider to get reflected */
+    while ((TimeoutCtr > 0x0U) && (0x0U == PerPllStat))
     {
+      PerPllStat = (uint32)SCU_PERPLLSTAT.B.K2RDY;
+      TimeoutCtr--;
+    }
+    /* [cover parentID={8D0AAF0B-DFBF-4342-8D9A-774CB7AEF233}][/cover]*/
+    /*Is K2RDY set within allowed time?*/
+    if (0x0U == TimeoutCtr)
+    {
+       /* If DEM Reporting is ON*/
+      #if (MCU_E_PERIPHERAL_PLL_TIMEOUT_ERR_DEM_REPORT == MCU_ENABLE_DEM_REPORT)
+      /*Report DEM for Peripheral PLL error*/
+      /* [cover parentID={F34046DB-9ABC-4d27-98FE-079B09744B67}]
+       * Report DEM: Event Failed
+       * [/cover] */
+      Mcu_lReportDemError(MCU_E_PERIPHERAL_PLL_TIMEOUT_ERR,
+                            DEM_EVENT_STATUS_FAILED);
+      #endif
+      RetValue = (Std_ReturnType)E_NOT_OK;
+    }
+    else
+    {
+      #if (MCU_E_PERIPHERAL_PLL_TIMEOUT_ERR_DEM_REPORT == MCU_ENABLE_DEM_REPORT)
+      /*Report DEM for Peripheral PLL error*/
+      /* [cover parentID={E82A9BA2-7B00-4644-B26F-18328E40B633}]
+       * Report DEM: Event Passed
+       * [/cover] */
+      Mcu_lReportDemError(MCU_E_PERIPHERAL_PLL_TIMEOUT_ERR,
+                            DEM_EVENT_STATUS_PASSED);
+      #endif
+
+      /* Configured delay at each KDIV step change */
       CurrSTMTick = Mcal_DelayGetTick();
+      BaseSTMTick = CurrSTMTick;
+      KDivRampDelayTicks = ((KDivRampDelayTicks * MCU_STM_TIMER_COMPU_VAL) /
+                            DelayTickResolution);
+      /* [cover parentID={14AFD46E-7B40-4f31-981C-B3AC47E6BBD2}]
+       * Provide user configured Peripheral PLL K2 divider delay
+       * [/cover] */
+      while ((uint32)((CurrSTMTick - BaseSTMTick) &
+                      MCU_STM_TICK_OVERFLOW) < KDivRampDelayTicks)
+      {
+        CurrSTMTick = Mcal_DelayGetTick();
+      }
     }
   }
 
@@ -7540,20 +7707,59 @@ LOCAL_INLINE void Mcu_lPerPllToDesiredFreq(void)
     MCU_LIB_INIT_DEINIT_WRITESAFETYENDINITPROTREG(&SCU_PERPLLCON1.U,
         (uint32)(Perpllcon1Val.U));
 
-    /* Configured delay at each KDIV step change */
-    CurrSTMTick = Mcal_DelayGetTick();
-    BaseSTMTick = CurrSTMTick;
-    KDivRampDelayTicks = ((KDivRampDelayTicks * MCU_STM_TIMER_COMPU_VAL) /
-                          DelayTickResolution);
-    /* [cover parentID={A7CEC24E-28B3-4a93-80F2-8B5F6B43E10C}]
-     * Provide user configured Peripheral PLL K3 divider delay
-     * [/cover] */
-    while ((uint32)((CurrSTMTick - BaseSTMTick) & MCU_STM_TICK_OVERFLOW) <
-           KDivRampDelayTicks)
+    /* Wait until updated KDIV value is effective */
+    TimeoutCtr = MCU_PLL_KDIVRDY_TIMEOUT;
+    PerPllStat = (uint32)SCU_PERPLLSTAT.B.K3RDY;
+
+    /* Provide delay for new value of K3 divider to get reflected */
+    while ((TimeoutCtr > 0x0U) && (0x0U == PerPllStat))
     {
+      PerPllStat = (uint32)SCU_PERPLLSTAT.B.K3RDY;
+      TimeoutCtr--;
+    }
+    /* [cover parentID={32582109-DE0D-44af-83CD-F3DCA0326DFC}][/cover]*/
+    /*Is K3RDY set within allowed time*/
+    if (0x0U == TimeoutCtr)
+    {
+       /* If DEM Reporting is ON*/
+      #if (MCU_E_PERIPHERAL_PLL_TIMEOUT_ERR_DEM_REPORT == MCU_ENABLE_DEM_REPORT)
+      /*Report DEM for Peripheral PLL error*/
+      /* [cover parentID={F3140FA0-1707-4431-91F0-90C2BEE019A9}]
+       * Report DEM: Event Failed
+       * [/cover] */
+      Mcu_lReportDemError(MCU_E_PERIPHERAL_PLL_TIMEOUT_ERR,
+                            DEM_EVENT_STATUS_FAILED);
+      #endif
+      RetValue = (Std_ReturnType)E_NOT_OK;
+    }
+    else
+    {
+      #if (MCU_E_PERIPHERAL_PLL_TIMEOUT_ERR_DEM_REPORT == MCU_ENABLE_DEM_REPORT)
+      /*Report DEM for Peripheral PLL error*/
+      /* [cover parentID={9739200D-FCEF-41ae-9E8C-AD4BB218C479}]
+       * Report DEM: Event Passed
+       * [/cover] */
+      Mcu_lReportDemError(MCU_E_PERIPHERAL_PLL_TIMEOUT_ERR,
+                            DEM_EVENT_STATUS_PASSED);
+      #endif
+
+      /* Configured delay at each KDIV step change */
       CurrSTMTick = Mcal_DelayGetTick();
+      BaseSTMTick = CurrSTMTick;
+      KDivRampDelayTicks = ((KDivRampDelayTicks * MCU_STM_TIMER_COMPU_VAL) /
+                            DelayTickResolution);
+      /* [cover parentID={A7CEC24E-28B3-4a93-80F2-8B5F6B43E10C}]
+       * Provide user configured Peripheral PLL K3 divider delay
+       * [/cover] */
+      while ((uint32)((CurrSTMTick - BaseSTMTick) & MCU_STM_TICK_OVERFLOW) <
+             KDivRampDelayTicks)
+      {
+        CurrSTMTick = Mcal_DelayGetTick();
+      }
     }
   }
+
+  return RetValue;
 }
 
 #endif

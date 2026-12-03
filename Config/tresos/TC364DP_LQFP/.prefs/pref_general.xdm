@@ -88,7 +88,7 @@
         <d:var name="Enabled" value="TRUE"/>
         <d:var name="Generate" value="TRUE"/>
         <d:var name="LoadExistingConfigurationFile" value="FALSE"/>
-        <d:var name="SoftwareVersion" value="20.40.0"/>
+        <d:var name="SoftwareVersion" value="20.40.1"/>
         <d:var name="ConfigurationFileURL" value="config\Mcu.xdm"/>
         <d:var name="ConfigurationFormat" value="xdm"/>
         <d:var name="GenerationPath" >
@@ -178,6 +178,24 @@
         <d:var name="LoadExistingConfigurationFile" value="FALSE"/>
         <d:var name="SoftwareVersion" value="20.40.0"/>
         <d:var name="ConfigurationFileURL" value="config\Spi.xdm"/>
+        <d:var name="ConfigurationFormat" value="xdm"/>
+        <d:var name="GenerationPath" >
+          <a:a name="IMPORTER_INFO" value="@DEF"/>
+        </d:var>
+        <d:var name="PreConfig" >
+          <a:a name="IMPORTER_INFO" value="@DEF"/>
+        </d:var>
+        <d:var name="RecConfig" >
+          <a:a name="IMPORTER_INFO" value="@DEF"/>
+        </d:var>
+      </d:ctr>
+      <d:ctr name="Dma">
+        <d:var name="ModuleId" value="Dma_Aurix2GAS422"/>
+        <d:var name="Enabled" value="TRUE"/>
+        <d:var name="Generate" value="TRUE"/>
+        <d:var name="LoadExistingConfigurationFile" value="FALSE"/>
+        <d:var name="SoftwareVersion" value="20.10.0"/>
+        <d:var name="ConfigurationFileURL" value="config\Dma.xdm"/>
         <d:var name="ConfigurationFormat" value="xdm"/>
         <d:var name="GenerationPath" >
           <a:a name="IMPORTER_INFO" value="@DEF"/>
