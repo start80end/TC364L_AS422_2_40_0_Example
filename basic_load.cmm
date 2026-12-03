@@ -15,7 +15,7 @@ DO "C:\T32\demo\tricore\flash\tc36x.cmm" CPU=TC364DP PREPAREONLY
 FLASH.ReProgram ALL /Erase
 
 ; 2. ELF File Download
-Data.LOAD.Elf "C:\Users\swyoon\Desktop\MCAL TEST\TC364L_AS422_2_40_0_Init\Debug\TC364L_AS422_2_40_0_Init.elf"
+Data.LOAD.Elf "C:\AURIX_MCAL\TC3xx\AS422\2.40.0\Work\OLD\TC364L_TRIBOARD\TC364L_AS422_2_40_0_Init\Debug\TC364L_AS422_2_40_0_Init.elf"
 FLASH.ReProgram OFF
 
 ; 3. Open Windows (List, System State, and Watch)
